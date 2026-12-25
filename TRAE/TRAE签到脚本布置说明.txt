@@ -1,0 +1,148 @@
+════════════════════════════════════════════════════════════
+ TRAE 每日签到脚本 · 布置说明
+════════════════════════════════════════════════════════════
+
+一、这个脚本是干什么的
+
+  TRAE（字节的 AI 编程工具）桌面版每天签到可以领积分。
+  本脚本模拟客户端签到接口，实现：
+
+  - 每日自动签到领积分，签到后自动查询真实积分余额
+  - 多账号支持（2~9 个账号轮流签）
+  - Token 自动缓存、自动续期：refreshToken 是轮换链，脚本
+    每次续期后自动回写最新值，长期运行不失效
+  - 抗限流（9074）：错峰请求、真实设备号、当日去重，被限流
+    的账号自动进入冷却，到点由定时任务自动补签
+  - 结果推送到企业微信群机器人或 PushPlus
+
+  纯 Python 标准库实现，除一种特殊情况外不需要安装任何依赖。
+
+二、适用环境
+
+  - 青龙面板（Docker 版最常见，推荐）
+  - 或者任何能跑 Python 3.7+ 的服务器 / 电脑（Windows 也行）
+
+三、快速布置（青龙面板，五步）
+
+  第 1 步：装脚本
+    把 trae_checkin.py 放进青龙的脚本目录。
+    Docker 版青龙一般是挂载目录 data/scripts/ 对应容器内
+    /ql/data/scripts/，直接把文件拷进去即可。
+    也可以在青龙网页后台"脚本管理"里直接新建粘贴。
+
+  第 2 步：准备凭据（最关键的一步，见第四节）
+
+  第 3 步：配置环境变量
+    青龙后台 → 环境变量 → 新建：
+      TRAE_ACCOUNTS  = 账号 JSON（见第四节）
+      QYWX_TOKEN     = 企业微信机器人 key（可选）
+      PLUSPLUS_TOKEN = PushPlus token（可选）
+    推送渠道两个都不配也行，签到照常跑，只是收不到通知。
+
+  第 4 步：建定时任务
+    青龙后台 → 定时任务 → 新建：
+      命令：task trae_checkin.py
+      定时：23 0 * * *
+    补签任务（可选，建议加）：
+      命令：task trae_checkin.py
+      定时：7,37 * * * *
+    为什么不用 0 分整点：实测 00:00~00:10 是全天签到最高峰，
+    整点跑容易被限流。脚本启动后还会自己随机抖 0~20 秒错峰。
+
+  第 5 步：手动跑一次验证
+    青龙后台点击该任务的"运行"，看日志：
+      签到成功 → 推送里会显示"签到成功，当前余额 xxx"
+      已签过   → 显示"当日已签"，正常
+      9074     → 当轮限流，等冷却后由补签任务自动补，不用管
+
+四、凭据获取与配置（三种方式任选）
+
+  方式 A：TRAE_ACCOUNTS JSON（推荐，多账号首选）
+
+    值是一个 JSON 数组，每个账号一个对象，最少给 refreshToken：
+
+      [{"refreshToken":"你的refreshToken","uid":"账号1","name":"主力号"},
+       {"refreshToken":"第二个账号的","uid":"账号2"}]
+
+    只有 refreshToken 也可以，脚本会自动换取 accessToken。
+    注意：refreshToken 是轮换的，脚本会自动管理，不要把同一
+    账号的 refreshToken 同时配到多台机器上，会互相挤掉线。
+
+  方式 B：TRAE_REFRESH_TOKEN 环境变量（单账号最简）
+
+      TRAE_REFRESH_TOKEN = 你的refreshToken
+
+    多账号用 TRAE_REFRESH_TOKEN_2 ~ TRAE_REFRESH_TOKEN_9。
+
+  方式 C：直接读 Trae 桌面客户端凭据（免手抄）
+
+    脚本可以直接读 Trae 客户端的 storage.json 并自动解密出凭据：
+      环境变量 TRAE_STORAGE_PATH 指向 storage.json 的路径
+      （Windows 默认位置一般在
+       C:\Users\你的用户名\AppData\Roaming\Trae\User\globalStorage\storage.json，
+       具体以实际安装为准）
+    这种方式需要额外装一个解密依赖：
+      pip install cryptography
+    青龙 Docker 里就在容器内执行，或在青龙"依赖管理"里装
+    cryptography（Python3 类别）。
+
+  refreshToken 从哪里拿：
+    最省事的路径就是方式 C——脚本直接从客户端文件里解密，
+    不用抓包、不用手抄。多账号则每台装了 Trae 的设备导出一份
+    storage.json，在 TRAE_ACCOUNTS 里用 storagePath 字段分别指向。
+
+五、消息推送配置（可选）
+
+  企业微信群机器人：
+    1. 建一个企业微信内部群，右上角添加"群机器人"，拿到
+       Webhook 地址里 key= 后面那串
+    2. 环境变量 QYWX_TOKEN 填这串 key
+
+  PushPlus：
+    1. 微信小程序/公众号 PushPlus 注册，复制 token
+    2. 环境变量 PLUSPLUS_TOKEN 填上
+
+  两个都配会同时推送。每个账号一条结果，多账号一目了然。
+
+六、常用环境变量速查（都有默认值，一般不用改）
+
+  TRAE_BATCH          每轮签几个账号。默认一轮全签；设 1 则每轮
+                      只签 1 个按小时轮换（多账号被限流严重时用）
+  TRAE_JITTER         启动随机抖动，默认开（0~20 秒），设 0 关闭
+  TRAE_COOLDOWN_MIN   9074 限流冷却分钟数，默认 55
+  TRAE_PEAK_HOURS     早高峰小时，默认 0（凌晨 0 点），一般不动
+  TRAE_ONLY           只跑指定账号：填序号 / uid / 名字均可
+  TRAE_TOKEN_CACHE    token 缓存文件路径（默认自动，无需设置）
+  TRAE_DEVICE_ID[_N]  设备号。一般留空——脚本优先用客户端真实
+                      设备号，伪造号会被拒成 9074
+
+七、常见问题
+
+  Q：签到报 9074？
+    这是 Trae 的限流码。脚本会自动冷却并在下个定时轮补签，
+    不需要干预。反复 9074 说明设备号不是客户端真实号，请改用
+    方式 C 让脚本直接读客户端文件。
+
+  Q：一个设备能签几个账号？
+    签到按"设备号"计数，一个真实设备号一天只能签一个账号。
+    N 个账号需要 N 个装过 Trae 客户端的设备（每台导出一份凭据）。
+
+  Q：refreshToken 会过期吗？
+    会轮换但不会过期——脚本每次续期后把最新值写回缓存文件
+    （.trae_token_cache.json），只要别在多处同时用同一账号。
+
+  Q：能和官方客户端同时登录吗？
+    可以，但 refreshToken 轮换可能让客户端偶尔要求重新登录，
+    属正常现象。介意的话专门留一个"签到专用账号"。
+
+  Q：Windows 电脑上能跑吗？
+    能。装好 Python3 后直接 python trae_checkin.py，配合
+    Windows 计划任务即可，环境变量设置方法相同。
+
+八、文件清单
+
+  trae_checkin.py            主脚本（本包内）
+  .trae_token_cache.json     运行后自动生成的 token 缓存
+  .trae_checkin_state.json   运行后自动生成的当日去重状态
+
+════════════════════════════════════════════════════════════
